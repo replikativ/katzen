@@ -92,6 +92,50 @@
       (into (mapv hom->schema-tx  (:homs  acset-schema)))
       (into (mapv attr->schema-tx (:attrs acset-schema)))))
 
+(defn- storage-contract [a]
+  [(:db/valueType a) (:db/cardinality a) (:db/unique a)
+   (boolean (or (:db/index a) (:db/unique a)))
+   (boolean (:db/isComponent a)) (boolean (:db/noHistory a))])
+
+(defn schema-tx
+  "Strict, side-effect-free installation against a Datahike DB value.
+   Returns only missing attributes. Re-evaluate inside the publishing
+   transaction to catch intervening changes. Unlike the permissive ACSet
+   constructor this refuses incompatible storage and unknown scalar types.
+   Validates physical bindings only. The caller owns logical migrations,
+   namespace allocation and authority."
+  [db {:keys [objects homs attrs] :as schema}]
+  (when-not (a/schema-map? schema)
+    (throw (ex-info "Expected a katzen schema" {:type ::invalid-schema})))
+  (let [types (set objects)
+        columns (schema->datahike-tx schema)
+        installed (d/schema db)]
+    (doseq [{:keys [name dom cardinality unique] :as m} (concat homs attrs)]
+      (when-not (and (keyword? name) (contains? types dom)
+                     (#{:one :many} (get m :cardinality :one))
+                     (or (nil? unique)
+                         (and (not= :many cardinality)
+                              (#{:db.unique/value :db.unique/identity} unique))))
+        (throw (ex-info "Invalid column" {:type ::invalid-column :column name}))))
+    (doseq [{:keys [name codom]} homs]
+      (when-not (contains? types codom)
+        (throw (ex-info "Unknown reference target" {:type ::unknown-target :column name}))))
+    (doseq [{:keys [name codom]} attrs]
+      (when-not (contains? attr-type->value-type codom)
+        (throw (ex-info "Unknown scalar" {:type ::unknown-scalar :column name}))))
+    (when-not (apply distinct? (map :db/ident columns))
+      (throw (ex-info "Duplicate column" {:type ::duplicate-column})))
+    (reduce (fn [tx {:db/keys [ident] :as column}]
+              (if-let [actual (get installed ident)]
+                (do
+                  (when-not (= (storage-contract actual) (storage-contract column))
+                    (throw (ex-info "Incompatible Datahike attribute"
+                                    {:type ::incompatible :ident ident
+                                     :expected column :actual actual})))
+                  tx)
+                (conj tx column)))
+            [] columns)))
+
 (defn- fresh-id-config
   "Disposable in-memory datahike config with a fresh UUID id, so every
    empty ACSet gets its own store and doesn't collide with peers."

@@ -110,3 +110,21 @@ not subclassing.
 The cost is one idea — *the schema is a small category, the data is a functor*.
 Everything you'd otherwise hand-roll (constraints, aggregates, joins, migrations)
 becomes a named categorical construction you get to reuse.
+
+### Planning Datahike installation
+
+For a managed store, preview missing columns with
+`(katzen.acset.datahike/schema-tx db bound-schema)`. It returns a vector
+without changing the database. Recompute against the transaction's database
+value when publishing other facts alongside the installation.
+
+```clojure
+(d/transact conn [[:db.fn/call kd/schema-tx bound-schema] receipt])
+```
+
+Here `kd` aliases `katzen.acset.datahike`. The strict planner checks
+physical bindings including the object marker. It rejects unknown scalar
+types, ambiguous names and incompatible existing columns. It does not grant
+ownership of an existing column, migrate data or check logical equivalence.
+The caller must enforce those policies. The original `datahike-acset`
+constructor retains its permissive behavior for existing applications.
